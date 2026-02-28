@@ -208,5 +208,63 @@ class test_ClockedTaskSchedulingBug:
             "Disabled tasks should be excluded from scheduler"
         )
 
+    def test_past_clocked_task_with_runs_is_excluded(self):
+        """Past clocked tasks that have run should be pre-filtered out.
+
+        This verifies that the pre-filtering is still doing useful work -
+        it excludes clocked tasks that are in the past AND have already run.
+        """
+        # Create a task scheduled in the past
+        past_time = timezone.now() - timedelta(hours=1)
+        clocked = ClockedSchedule.objects.create(clocked_time=past_time)
+
+        # Simulate a task that has already run (total_run_count > 0)
+        task = PeriodicTask.objects.create(
+            name=f'past_clocked_task_{next(_ids)}',
+            task='celery.backend_cleanup',
+            clocked=clocked,
+            one_off=True,
+            enabled=True,
+            total_run_count=1,  # Has already run
+        )
+
+        scheduler = self.Scheduler(app=self.app)
+        qs = scheduler.enabled_models_qs()
+        task_names = [t.name for t in qs]
+
+        # Past tasks that have run should be excluded by pre-filtering
+        assert task.name not in task_names, (
+            "Past clocked tasks that have already run should be excluded"
+        )
+
+    def test_past_clocked_task_not_yet_run_is_included(self):
+        """Past clocked tasks that haven't run yet should be included.
+
+        Edge case: If a task was scheduled for the past but hasn't run
+        (e.g., beat was down), it should still be included so it can run.
+        """
+        # Create a task scheduled in the past but hasn't run
+        past_time = timezone.now() - timedelta(minutes=30)
+        clocked = ClockedSchedule.objects.create(clocked_time=past_time)
+
+        task = PeriodicTask.objects.create(
+            name=f'past_not_run_task_{next(_ids)}',
+            task='celery.backend_cleanup',
+            clocked=clocked,
+            one_off=True,
+            enabled=True,
+            total_run_count=0,  # Has NOT run yet
+        )
+
+        scheduler = self.Scheduler(app=self.app)
+        qs = scheduler.enabled_models_qs()
+        task_names = [t.name for t in qs]
+
+        # Past tasks that haven't run should be included
+        assert task.name in task_names, (
+            "Past clocked tasks that haven't run yet should be included "
+            "(they may have been missed while beat was down)"
+        )
+
 
 

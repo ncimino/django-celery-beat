@@ -25,7 +25,7 @@ from kombu.utils.json import dumps, loads
 from .clockedschedule import clocked
 from .models import (ClockedSchedule, CrontabSchedule, IntervalSchedule,
                      PeriodicTask, PeriodicTasks, SolarSchedule)
-from .utils import NEVER_CHECK_TIMEOUT, aware_now
+from .utils import NEVER_CHECK_TIMEOUT, aware_now, now
 
 # This scheduler must wake up more frequently than the
 # regular of 5 minutes because it needs to take external
@@ -277,15 +277,26 @@ class DatabaseScheduler(Scheduler):
         return list(self.enabled_models_qs())
 
     def enabled_models_qs(self):
-        # Note: Clocked tasks are not pre-filtered by time because:
-        # 1. is_due() already handles timing correctly
-        # 2. Pre-filtering causes tasks to be missed after beat restarts
-        #    since the 5-minute window resets on each restart
-        # 3. Clocked tasks are typically few in number (one-off tasks)
+        # Pre-filter clocked tasks that are in the past and have already run.
+        # We DON'T exclude future clocked tasks - is_due() handles timing,
+        # and excluding them causes tasks to be missed after beat restarts.
+        # Only exclude clocked tasks that are both:
+        # 1. In the past (clocked_time < now)
+        # 2. Have already run (total_run_count > 0)
+        current_time = now()
+        exclude_past_clocked_tasks_query = Q(
+            clocked__isnull=False,
+            clocked__clocked_time__lt=current_time,
+            total_run_count__gt=0
+        )
+
         exclude_cron_tasks_query = self._get_crontab_exclude_query()
 
+        # Combine the queries for optimal database filtering
+        exclude_query = exclude_past_clocked_tasks_query | exclude_cron_tasks_query
+
         # Fetch only the tasks we need to consider
-        return self.Model.objects.enabled().exclude(exclude_cron_tasks_query)
+        return self.Model.objects.enabled().exclude(exclude_query)
 
     def _get_crontab_exclude_query(self):
         """
